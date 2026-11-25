@@ -39,6 +39,7 @@ class LectorDto(
     @SerialName("h") val liveKey: String,
     val now: Long,
     val pages: List<String> = emptyList(),
+    val xorByte: Int? = null,
 )
 
 @Serializable

@@ -169,7 +169,7 @@ abstract class Aedex : Catharsis() {
         }.ifEmpty { throw IOException("Reader pages not found") }
         return ReaderSession(
             readerUrl = reader.location(),
-            keys = VisitKeys(lector.token, seed, lector.liveKey, lector.now - Clock.System.now().toEpochMilliseconds()),
+            keys = VisitKeys(lector.token, seed, lector.liveKey, lector.now - Clock.System.now().toEpochMilliseconds(), lector.xorByte?.takeIf { it in 1..255 } ?: 0x43),
             handles = handles,
         )
     }

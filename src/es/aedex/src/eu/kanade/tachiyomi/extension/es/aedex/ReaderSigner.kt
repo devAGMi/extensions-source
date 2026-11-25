@@ -9,6 +9,7 @@ import keiyoushi.utils.sha256
 class ReaderSigner(prefix: String, t: String, s: String) {
     private val seed = "$t:$s".sha256().toHexString()
     private val key = "$seed:p".sha256()
+    internal val trailerFallbackKey get() = seed
 
     private val proofName = "$prefix-sig-${seed.substring(7, 15)}"
     val liveName = "$prefix-live-${seed.substring(15, 23)}"

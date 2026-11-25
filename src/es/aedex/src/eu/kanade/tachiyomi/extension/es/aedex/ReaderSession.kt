@@ -22,12 +22,17 @@ class ReaderSession(
         .toString()
 }
 
-class VisitKeys(val token: String, val seed: String, val liveKey: String, val clockOffset: Long) {
+class VisitKeys(val token: String, val seed: String, val liveKey: String, val clockOffset: Long, val xorByte: Int = 0x43) {
     val signer = ReaderSigner("bv", token, seed)
+    internal val trailerKey get() = token.ifEmpty { signer.trailerFallbackKey }
 
-    override fun toString() = "$token:$seed:$liveKey:$clockOffset"
+    // Keep old cached URL fragments readable; store the optional XOR byte with the clock.
+    override fun toString() = "$token:$seed:$liveKey:$clockOffset,$xorByte"
 
     companion object {
-        fun parse(parts: List<String>) = VisitKeys(parts[0], parts[1], parts[2], parts[3].toLong())
+        fun parse(parts: List<String>): VisitKeys {
+            val clock = parts[3].split(',', limit = 2)
+            return VisitKeys(parts[0], parts[1], parts[2], clock[0].toLong(), clock.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..255 } ?: 0x43)
+        }
     }
 }

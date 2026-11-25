@@ -8,12 +8,12 @@ import keiyoushi.network.Fetch
 import keiyoushi.network.fetch
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
-import keiyoushi.utils.xor
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -37,50 +37,79 @@ class ImageInterceptor(
         val index = parts[4].toInt()
         val chapterKey = parts[5]
 
+        var activeRequest = request
+        var activeKeys = keys
         val response = try {
-            proceedPage(chain, request, keys)
+            proceedPage(chain, activeRequest, activeKeys)
         } catch (_: OutdatedVisitException) {
-            // The site forgot the visit this URL came from, so take the page from a new one
-            val session = renewSession(chapterKey, keys.seed)?.takeIf { index < it.pageCount } ?: throw OutdatedVisitException()
-            val renewed = request.newBuilder()
+            val session = renewSession(chapterKey, keys.seed)?.takeIf { index in 0 until it.pageCount } ?: throw OutdatedVisitException()
+            activeRequest = request.newBuilder()
                 .url(session.imageUrl(index, chapterKey))
                 .fetch(Fetch.XHR.from(session.readerUrl))
                 .build()
-            proceedPage(chain, renewed, session.keys)
+            activeKeys = session.keys
+            proceedPage(chain, activeRequest, activeKeys)
         }
         if (!response.isSuccessful) return response
 
-        val pageXorKey = response.header("X-Page-Xor")?.toIntOrNull()
-        val scrambleKey = response.header("X-Page-Key").orEmpty()
-        // The reader spaces the shuffled strips apart by this many px
-        val tileGutter = response.header("X-Tile-Gutter")?.toIntOrNull() ?: 0
+        val pageXorKey = response.header("X-Page-Xor")?.toIntOrNull()?.takeIf { it in 1..255 } ?: activeKeys.xorByte
+        val headerKey = response.header("X-Page-Key").orEmpty().toByteArray()
+        val headerGutter = response.header("X-Tile-Gutter")?.toIntOrNull() ?: 0
+        val bytes = response.use { it.body.bytes() }
+        val trailer = extractTrailer(bytes, activeKeys.trailerKey, activeRequest.url.pathSegments[2])
+        val cleanLength = trailer?.cleanLength ?: bytes.size
+        val key = trailer?.key ?: headerKey
+        val gutter = (trailer?.gutter ?: headerGutter).takeIf { it in 1..63 } ?: 0
+        val xorKey = trailer?.xorKey ?: listOf(0, pageXorKey, LEGACY_XOR_KEY).firstOrNull { candidate ->
+            isImageHeader(ByteArray(minOf(cleanLength, HEADER_SIZE)) { i -> (bytes[i].toInt() xor candidate).toByte() })
+        } ?: throw IOException("Unknown page image format")
 
-        // Plain, the page's XOR key, then 0x43 for older chapters, like the site's reader
-        val header = response.body.source().peek().readByteArray(HEADER_SIZE)
-        val xorKey = listOfNotNull(0, pageXorKey, LEGACY_XOR_KEY).firstOrNull { isImageHeader(header.xor(it)) }
-        if (xorKey == null) {
-            response.close()
-            throw IOException("Unknown page image format")
+        if (xorKey != 0) {
+            for (i in 0 until cleanLength) bytes[i] = (bytes[i].toInt() xor xorKey).toByte()
         }
-        val plain = if (xorKey == 0) response else response.xor(xorKey)
-        if (scrambleKey.isBlank()) return plain
-        val image = plain.body.use { BitmapFactory.decodeStream(it.byteStream()) }
-            ?: throw IOException("Undecodable page image")
-        val result = descramble(image, tileGutter) { width, height -> tilePlan(mulberry32(scrambleKey.hashCode()), width, height) }
-        image.recycle()
+        val plain = bytes.copyOf(cleanLength)
+        if (!isImageHeader(plain)) throw IOException("Unknown page image format")
+        val mime = pageMime(plain).toMediaType()
+        val builder = response.newBuilder()
+            .removeHeader("Content-Length")
+            .removeHeader("Content-Encoding")
+        if (key.isEmpty()) {
+            return builder.header("Content-Type", mime.toString()).body(plain.toResponseBody(mime)).build()
+        }
+        val image = BitmapFactory.decodeByteArray(plain, 0, plain.size) ?: throw IOException("Undecodable page image")
+        val result = try {
+            if (minOf(image.width, image.height) < 200) {
+                return builder.header("Content-Type", mime.toString()).body(plain.toResponseBody(mime)).build()
+            }
+            descramble(image, gutter) { width, height -> tilePlan(mulberry32(key.scrambleHash()), width, height) }
+        } finally {
+            image.recycle()
+            key.fill(0)
+        }
 
         val buffer = Buffer()
-        result.compress(Bitmap.CompressFormat.JPEG, 90, buffer.outputStream())
-        result.recycle()
-        return response.newBuilder()
+        try {
+            if (!result.compress(Bitmap.CompressFormat.JPEG, 90, buffer.outputStream())) throw IOException("Could not encode page image")
+        } finally {
+            result.recycle()
+        }
+        return builder.header("Content-Type", MEDIA_TYPE.toString())
             .body(buffer.asResponseBody(MEDIA_TYPE, buffer.size))
             .build()
+    }
+
+    private fun pageMime(bytes: ByteArray): String = when (bytes[0].toInt() and 0xFF) {
+        0x52 -> "image/webp"
+        0x89 -> "image/png"
+        0xFF -> "image/jpeg"
+        0x47 -> "image/gif"
+        else -> "image/avif"
     }
 
     private fun proceedPage(chain: Interceptor.Chain, request: Request, keys: VisitKeys): Response {
         val signer = keys.signer
         val (proofName, proof) = signer.proof("p", request.url.pathSegments[2], keys.now())
-        val response = chain.proceed(
+        fun send(): Response = chain.proceed(
             request.newBuilder()
                 .url(request.url.newBuilder().fragment(null).build())
                 .header(signer.buildName, signer.buildId)
@@ -88,8 +117,15 @@ class ImageInterceptor(
                 .header(signer.liveName, liveToken(chain, request, keys))
                 .build(),
         )
-        if (response.code == 409) {
+        var response = send()
+        if (response.code == 403) {
             response.close()
+            liveTokens.remove(keys.liveKey)
+            response = send()
+        }
+        if (response.code in listOf(401, 409, 410)) {
+            response.close()
+            liveTokens.remove(keys.liveKey)
             throw OutdatedVisitException()
         }
         return response
@@ -111,7 +147,7 @@ class ImageInterceptor(
                     .header(proofName, proof)
                     .build(),
             ).use { response ->
-                if (response.code == 409) throw OutdatedVisitException()
+                if (response.code in listOf(401, 409, 410)) throw OutdatedVisitException()
                 if (!response.isSuccessful) throw IOException("HTTP error ${response.code}")
                 response.parseAs<LiveTokenDto>()
             }
@@ -130,7 +166,7 @@ class ImageInterceptor(
 
     companion object {
         private const val LEGACY_XOR_KEY = 0x43
-        private const val HEADER_SIZE = 12L
+        private const val HEADER_SIZE = 12
         private const val MIN_LIVE_TTL = 5_000L
         private const val LIVE_MARGIN = 5_000L
         private val MEDIA_TYPE = "image/jpeg".toMediaType()
