@@ -67,7 +67,7 @@ class ImageInterceptor(
         if (xorKey != 0) {
             for (i in 0 until cleanLength) bytes[i] = (bytes[i].toInt() xor xorKey).toByte()
         }
-        val plain = bytes.copyOf(cleanLength)
+        val plain = if (cleanLength == bytes.size) bytes else bytes.copyOf(cleanLength)
         if (!isImageHeader(plain)) throw IOException("Unknown page image format")
         val mime = pageMime(plain).toMediaType()
         val builder = response.newBuilder()
@@ -108,15 +108,18 @@ class ImageInterceptor(
 
     private fun proceedPage(chain: Interceptor.Chain, request: Request, keys: VisitKeys): Response {
         val signer = keys.signer
-        val (proofName, proof) = signer.proof("p", request.url.pathSegments[2], keys.now())
-        fun send(): Response = chain.proceed(
-            request.newBuilder()
-                .url(request.url.newBuilder().fragment(null).build())
-                .header(signer.buildName, signer.buildId)
-                .header(proofName, proof)
-                .header(signer.liveName, liveToken(chain, request, keys))
-                .build(),
-        )
+        fun send(): Response {
+            val live = liveToken(chain, request, keys)
+            val (proofName, proof) = signer.proof("p", request.url.pathSegments[2], keys.now())
+            return chain.proceed(
+                request.newBuilder()
+                    .url(request.url.newBuilder().fragment(null).build())
+                    .header(signer.buildName, signer.buildId)
+                    .header(proofName, proof)
+                    .header(signer.liveName, live)
+                    .build(),
+            )
+        }
         var response = send()
         if (response.code == 403) {
             response.close()
