@@ -5,7 +5,6 @@ import android.util.Base64
 import android.util.LruCache
 import android.widget.Toast
 import androidx.preference.EditTextPreference
-import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.multisrc.catharsis.Catharsis
 import eu.kanade.tachiyomi.multisrc.catharsis.ChapterDto
@@ -45,10 +44,10 @@ abstract class Aedex :
     private val accountCookies get() = AccountCookies(client.cookieJar, baseUrl.toHttpUrl())
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        val status = Preference(screen.context).apply {
+        val status = EditTextPreference(screen.context).apply {
             key = "aedex_session_status"
             title = "Estado de la sesión"
-            isSelectable = false
+            setOnPreferenceClickListener { true }
         }
         fun updateStatus() {
             status.summary = if (accountCookies.hasSession()) {
@@ -65,7 +64,6 @@ abstract class Aedex :
             summary = "Solo cookies de sesión de tu propia cuenta. No se guardan en esta preferencia."
             dialogTitle = "Importar sesión"
             dialogMessage = "Introduce las cookies de sesión de tu cuenta en formato nombre=valor. No compartas estos datos."
-            isPersistent = false
             setOnBindEditTextListener { edit ->
                 edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 edit.setText("")
@@ -81,7 +79,7 @@ abstract class Aedex :
                 false
             }
         }.also(screen::addPreference)
-        Preference(screen.context).apply {
+        EditTextPreference(screen.context).apply {
             key = "aedex_clear_session"
             title = "Eliminar sesión local"
             summary = "Borra las cookies de autenticación de Aedex de esta aplicación."
