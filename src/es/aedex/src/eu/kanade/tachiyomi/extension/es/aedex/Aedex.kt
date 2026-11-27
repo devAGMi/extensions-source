@@ -1,10 +1,13 @@
 package eu.kanade.tachiyomi.extension.es.aedex
 
+import android.content.Context
 import android.text.InputType
 import android.util.Base64
 import android.util.LruCache
 import android.widget.Toast
+import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
+import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.multisrc.catharsis.Catharsis
 import eu.kanade.tachiyomi.multisrc.catharsis.ChapterDto
@@ -44,17 +47,22 @@ abstract class Aedex :
     private val accountCookies get() = AccountCookies(client.cookieJar, baseUrl.toHttpUrl())
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        val status = EditTextPreference(screen.context).apply {
+        fun sessionStatus(): String = if (accountCookies.hasSession()) {
+            "Cookie de sesión presente; el servidor debe validarla al abrir un capítulo."
+        } else {
+            "No se detecta una cookie de sesión."
+        }
+
+        val status = actionPreference(screen.context) { preference ->
+            val message = sessionStatus()
+            preference.summary = message
+            Toast.makeText(screen.context, message, Toast.LENGTH_LONG).show()
+        }.apply {
             key = "aedex_session_status"
             title = "Estado de la sesión"
-            setOnPreferenceClickListener { true }
         }
         fun updateStatus() {
-            status.summary = if (accountCookies.hasSession()) {
-                "Cookie de sesión presente; el servidor debe validarla al abrir un capítulo."
-            } else {
-                "No se detecta una cookie de sesión."
-            }
+            status.summary = sessionStatus()
         }
         updateStatus()
         screen.addPreference(status)
@@ -79,19 +87,40 @@ abstract class Aedex :
                 false
             }
         }.also(screen::addPreference)
-        EditTextPreference(screen.context).apply {
+        actionPreference(screen.context) {
+            val cleared = runCatching { accountCookies.clearSession(); !accountCookies.hasSession() }.getOrDefault(false)
+            sessions.evictAll()
+            signer = null
+            updateStatus()
+            Toast.makeText(screen.context, if (cleared) "Sesión local eliminada." else "No se pudo eliminar la sesión completa.", Toast.LENGTH_SHORT).show()
+        }.apply {
             key = "aedex_clear_session"
             title = "Eliminar sesión local"
             summary = "Borra las cookies de autenticación de Aedex de esta aplicación."
-            setOnPreferenceClickListener {
-                val cleared = runCatching { accountCookies.clearSession(); !accountCookies.hasSession() }.getOrDefault(false)
-                sessions.evictAll()
-                signer = null
-                updateStatus()
-                Toast.makeText(screen.context, if (cleared) "Sesión local eliminada." else "No se pudo eliminar la sesión completa.", Toast.LENGTH_SHORT).show()
-                true
-            }
         }.also(screen::addPreference)
+    }
+
+    // The extension API stub lacks Preference(Context), although AndroidX provides it.
+    // Some hosts shrink that constructor, so keep a non-dialog fallback.
+    private fun actionPreference(context: Context, action: (Preference) -> Unit): Preference {
+        val plain = runCatching {
+            Preference::class.java.getConstructor(Context::class.java).newInstance(context)
+        }.getOrNull()
+        if (plain != null) {
+            return plain.apply {
+                setOnPreferenceClickListener { preference ->
+                    action(preference)
+                    true
+                }
+            }
+        }
+        return CheckBoxPreference(context).apply {
+            setDefaultValue(false)
+            setOnPreferenceChangeListener { preference, _ ->
+                action(preference)
+                false
+            }
+        }
     }
 
     override val apiUrl get() = "$baseUrl/api/backend"
