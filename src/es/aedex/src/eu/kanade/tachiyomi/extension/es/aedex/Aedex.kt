@@ -1,12 +1,18 @@
 package eu.kanade.tachiyomi.extension.es.aedex
 
+import android.text.InputType
 import android.util.Base64
 import android.util.LruCache
+import android.widget.Toast
+import androidx.preference.EditTextPreference
+import androidx.preference.Preference
+import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.multisrc.catharsis.Catharsis
 import eu.kanade.tachiyomi.multisrc.catharsis.ChapterDto
 import eu.kanade.tachiyomi.multisrc.catharsis.MangaDto
 import eu.kanade.tachiyomi.multisrc.catharsis.ReaderPassDto
 import eu.kanade.tachiyomi.multisrc.catharsis.ReaderPassRequest
+import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import keiyoushi.annotation.Source
@@ -32,7 +38,63 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 @Source
-abstract class Aedex : Catharsis() {
+abstract class Aedex :
+    Catharsis(),
+    ConfigurableSource {
+
+    private val accountCookies get() = AccountCookies(client.cookieJar, baseUrl.toHttpUrl())
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        val status = Preference(screen.context).apply {
+            key = "aedex_session_status"
+            title = "Estado de la sesión"
+            isSelectable = false
+        }
+        fun updateStatus() {
+            status.summary = if (accountCookies.hasSession()) {
+                "Cookie de sesión presente; el servidor debe validarla al abrir un capítulo."
+            } else {
+                "No se detecta una cookie de sesión."
+            }
+        }
+        updateStatus()
+        screen.addPreference(status)
+        EditTextPreference(screen.context).apply {
+            key = "aedex_import_session"
+            title = "Importar cookies de mi sesión"
+            summary = "Solo cookies de sesión de tu propia cuenta. No se guardan en esta preferencia."
+            dialogTitle = "Importar sesión"
+            dialogMessage = "Introduce las cookies de sesión de tu cuenta en formato nombre=valor. No compartas estos datos."
+            isPersistent = false
+            setOnBindEditTextListener { edit ->
+                edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                edit.setText("")
+            }
+            setOnPreferenceChangeListener { _, value ->
+                val imported = runCatching { accountCookies.importSession(value as String) }.getOrDefault(false)
+                if (imported) {
+                    sessions.evictAll()
+                    signer = null
+                }
+                updateStatus()
+                Toast.makeText(screen.context, if (imported) "Sesión importada. Abre un capítulo para comprobarla." else "No se pudo importar una cookie de sesión válida.", Toast.LENGTH_LONG).show()
+                false
+            }
+        }.also(screen::addPreference)
+        Preference(screen.context).apply {
+            key = "aedex_clear_session"
+            title = "Eliminar sesión local"
+            summary = "Borra las cookies de autenticación de Aedex de esta aplicación."
+            setOnPreferenceClickListener {
+                val cleared = runCatching { accountCookies.clearSession(); !accountCookies.hasSession() }.getOrDefault(false)
+                sessions.evictAll()
+                signer = null
+                updateStatus()
+                Toast.makeText(screen.context, if (cleared) "Sesión local eliminada." else "No se pudo eliminar la sesión completa.", Toast.LENGTH_SHORT).show()
+                true
+            }
+        }.also(screen::addPreference)
+    }
 
     override val apiUrl get() = "$baseUrl/api/backend"
 
@@ -86,6 +148,9 @@ abstract class Aedex : Catharsis() {
         val number = chapter.url.substringAfterLast('/').let { it.toDoubleOrNull()?.toString()?.removeSuffix(".0") ?: it }
         val body = FreeReaderRequest(slug, number, "gratis").toJsonRequestBody()
         var renewPass = false
+        // Ask the site's normal session endpoint for the current account token.
+        var accessToken = if (accountCookies.hasSession()) sessionAccessToken() else null
+        var refreshedToken = false
         for (attempt in 1..MAX_ATTEMPTS) {
             val retry = attempt < MAX_ATTEMPTS
             try {
@@ -97,6 +162,7 @@ abstract class Aedex : Catharsis() {
                     .set("X-Catharsis-Ws-Pub", freeReader.publicKey)
                     .set(readerSigner.buildName, readerSigner.buildId)
                     .set(proofName, proof)
+                    .apply { accessToken?.let { set("Authorization", "Bearer $it") } }
                     .build()
                 client.post("$baseUrl/lector/capitulo", headers, fetch, body, ensureSuccess = false).use { response ->
                     when {
@@ -107,6 +173,10 @@ abstract class Aedex : Catharsis() {
                             when {
                                 // The pass is gone, or was given to another IP: solve a new one
                                 response.code == 403 && code == "READER_PASS_REQUIRED" && retry -> renewPass = true
+                                code == "LOGIN_REQUIRED" && retry && !refreshedToken && accountCookies.hasSession() -> {
+                                    refreshedToken = true
+                                    accessToken = sessionAccessToken() ?: throw IOException(LOGIN_REQUIRED_MESSAGE)
+                                }
                                 code == "LOGIN_REQUIRED" -> throw IOException(LOGIN_REQUIRED_MESSAGE)
                                 else -> throw response.siteError(code)
                             }
@@ -119,6 +189,17 @@ abstract class Aedex : Catharsis() {
             }
         }
         throw IOException("Couldn't open the reader")
+    }
+
+    private suspend fun sessionAccessToken(): String? = try {
+        client.get("$baseUrl/api/auth/session", headersBuilder().build(), Fetch.XHR, ensureSuccess = false).use { response ->
+            if (!response.isSuccessful || response.request.url.host != baseUrl.toHttpUrl().host) null
+            else response.parseAs<AedexSessionDto>().token()?.takeIf { it.isNotBlank() }
+        }
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun loadSigner(chapter: SChapter): ReaderSigner {
@@ -198,4 +279,4 @@ abstract class Aedex : Catharsis() {
     }
 }
 
-internal const val LOGIN_REQUIRED_MESSAGE = "Inicia sesión en WebView para leer este capítulo"
+internal const val LOGIN_REQUIRED_MESSAGE = "Se requiere una sesión válida de Aedex. Revisa Ajustes de Aedex."

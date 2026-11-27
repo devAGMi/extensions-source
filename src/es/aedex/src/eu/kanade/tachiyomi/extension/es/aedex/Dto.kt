@@ -52,3 +52,16 @@ class LiveTokenDto(
     @SerialName("l") val token: String,
     val ttl: Long,
 )
+
+@Serializable
+internal class AedexSessionDto(
+    @SerialName("access_token") private val accessToken: String? = null,
+    private val user: AedexSessionUserDto? = null,
+) {
+    fun token(): String? = accessToken ?: user?.accessToken
+}
+
+@Serializable
+internal class AedexSessionUserDto(
+    @SerialName("access_token") val accessToken: String? = null,
+)
