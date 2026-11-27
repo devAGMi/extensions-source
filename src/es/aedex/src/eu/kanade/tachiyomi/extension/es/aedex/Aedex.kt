@@ -27,6 +27,9 @@ import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,15 +51,33 @@ abstract class Aedex :
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         fun sessionStatus(): String = if (accountCookies.hasSession()) {
-            "Cookie de sesión presente; el servidor debe validarla al abrir un capítulo."
+            "Sesión cargada"
         } else {
-            "No se detecta una cookie de sesión."
+            "Sin sesión"
         }
 
         val status = actionPreference(screen.context) { preference ->
-            val message = sessionStatus()
-            preference.summary = message
-            Toast.makeText(screen.context, message, Toast.LENGTH_LONG).show()
+            if (!accountCookies.hasSession()) {
+                preference.summary = sessionStatus()
+                Toast.makeText(screen.context, "No hay una sesión cargada.", Toast.LENGTH_SHORT).show()
+            } else {
+                preference.setEnabled(false)
+                preference.summary = "Comprobando sesión..."
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        val valid = sessionAccessToken() != null
+                        val message = when {
+                            !accountCookies.hasSession() -> "Sin sesión"
+                            valid -> "Sesión válida"
+                            else -> "No se pudo confirmar la sesión"
+                        }
+                        preference.summary = message
+                        Toast.makeText(screen.context, message, Toast.LENGTH_LONG).show()
+                    } finally {
+                        preference.setEnabled(true)
+                    }
+                }
+            }
         }.apply {
             key = "aedex_session_status"
             title = "Estado de la sesión"
@@ -74,10 +95,14 @@ abstract class Aedex :
             dialogMessage = "Introduce las cookies de sesión de tu cuenta en formato nombre=valor. No compartas estos datos."
             setOnBindEditTextListener { edit ->
                 edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                edit.setText("")
+                // Show an opaque placeholder, not the actual credential in a dialog draft.
+                edit.setText(if (accountCookies.hasSession()) SESSION_PLACEHOLDER else "")
+                edit.selectAll()
             }
             setOnPreferenceChangeListener { _, value ->
-                val imported = runCatching { accountCookies.importSession(value as String) }.getOrDefault(false)
+                val input = value as String
+                if (input == SESSION_PLACEHOLDER && accountCookies.hasSession()) return@setOnPreferenceChangeListener false
+                val imported = runCatching { accountCookies.importSession(input) }.getOrDefault(false)
                 if (imported) {
                     sessions.evictAll()
                     signer = null
@@ -88,7 +113,7 @@ abstract class Aedex :
             }
         }.also(screen::addPreference)
         actionPreference(screen.context) {
-            val cleared = runCatching { accountCookies.clearSession(); !accountCookies.hasSession() }.getOrDefault(false)
+            val cleared = runCatching { accountCookies.clearSession() }.getOrDefault(false)
             sessions.evictAll()
             signer = null
             updateStatus()
@@ -299,6 +324,7 @@ abstract class Aedex :
         .build()
 
     companion object {
+        private const val SESSION_PLACEHOLDER = "••••••••••••••••••••••••"
         private const val PASS_COOKIE = "ax_rp"
         private const val MAX_ATTEMPTS = 3
         private val HEX_32_REGEX = Regex("^[0-9a-f]{32}$")

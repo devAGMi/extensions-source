@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.extension.es.aedex
 
+import android.webkit.CookieManager
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -8,7 +9,11 @@ import okhttp3.HttpUrl
 internal class AccountCookies(private val jar: CookieJar, private val origin: HttpUrl) {
     private val sessionUrl = origin.newBuilder().encodedPath("/api/auth/session").query(null).fragment(null).build()
 
-    private fun current() = jar.loadForRequest(sessionUrl).filter { isSessionName(it.name) }
+    private val cookiePaths = listOf("/", "/api", "/api/", "/api/auth", "/api/auth/", "/api/auth/session", "/lector", "/lector/")
+    private fun current() = (listOf(sessionUrl) + cookiePaths.map { origin.newBuilder().encodedPath(it).build() })
+        .flatMap { jar.loadForRequest(it) }
+        .filter { isSessionName(it.name) }
+        .distinctBy { it.name to it.value }
 
     fun hasSession(): Boolean = current().isNotEmpty()
 
@@ -25,25 +30,29 @@ internal class AccountCookies(private val jar: CookieJar, private val origin: Ht
             if (cookie.name != name || cookie.value != value || cookies.put(name, cookie) != null) return false
         }
         if (cookies.isEmpty()) return false
-        clearSession()
+        if (!clearSession()) return false
         jar.saveFromResponse(sessionUrl, cookies.values.toList())
+        CookieManager.getInstance().flush()
         val saved = current().associateBy { it.name }
         return cookies.all { (name, cookie) -> saved[name]?.value == cookie.value }
     }
 
-    fun clearSession() {
-        val expired = current().map { cookie ->
-            Cookie.Builder()
-                .name(cookie.name)
-                .value("")
-                .apply { if (cookie.hostOnly) hostOnlyDomain(cookie.domain) else domain(cookie.domain) }
-                .path(cookie.path)
-                .secure()
-                .httpOnly()
-                .expiresAt(0)
-                .build()
+    fun clearSession(): Boolean {
+        val names = current().map { it.name }.distinct()
+        if (names.isEmpty()) return true
+        val manager = CookieManager.getInstance()
+        // AndroidCookieJar reparses CookieManager.getCookie(), losing original Path/Domain.
+        // Expire only the recognized account cookies, at the root and known account paths.
+        for (name in names) {
+            for (path in cookiePaths) {
+                val url = origin.newBuilder().encodedPath(path).query(null).fragment(null).build().toString()
+                val expired = "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=$path; Secure; HttpOnly"
+                manager.setCookie(url, expired)
+                manager.setCookie(url, "$expired; Domain=${origin.host}")
+            }
         }
-        if (expired.isNotEmpty()) jar.saveFromResponse(sessionUrl, expired)
+        manager.flush()
+        return !hasSession()
     }
 
     companion object {
