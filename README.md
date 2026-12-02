@@ -1,53 +1,45 @@
-# Keiyoushi Extensions
+# Aedex — experimental development branch
 
-### Please give the repo a :star:
+This branch of [devAGMi/extensions-source](https://github.com/devAGMi/extensions-source) is trimmed for local Android Studio development of Aedex only. It is based on [Keiyoushi extensions-source](https://github.com/keiyoushi/extensions-source); the original project documentation and license are retained.
 
-| Build                                                                                                                                                                               | Need Help?                                                                                                                                              |
-|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [![CI](https://github.com/keiyoushi/extensions-source/actions/workflows/build_push.yml/badge.svg)](https://github.com/keiyoushi/extensions-source/actions/workflows/build_push.yml) | [![Discord](https://img.shields.io/discord/1193460528052453448.svg?label=discord&labelColor=7289da&color=2c2f33&style=flat)](https://discord.gg/3FbCpdKbdY) |
+## Build
 
-## Usage
-**If you are new to repository/extensions, please read the [Keiyoushi Getting Started guide](https://keiyoushi.github.io/docs/guides/getting-started#adding-the-extension-repo) first.**
+Open the repository root in Android Studio, sync Gradle, and build the Aedex module.
 
-* You can add our repo by visiting the [Keiyoushi Website](https://keiyoushi.github.io/add-repo)
-* Otherwise, copy & paste the following URL: https://github.com/keiyoushi/extensions/raw/repo/index.pb
+Windows:
 
-## Requests
+```powershell
+.\gradlew.bat :src:es:aedex:assembleDebug
+```
 
-To request a new source or bug fix, [create an issue](https://github.com/keiyoushi/extensions-source/issues/new/choose).
+Linux/macOS:
 
-Please note that creating an issue does not mean that the source will be added or fixed in a timely
-fashion, because the work is volunteer-based. Some sources may also be impossible to do or prohibitively
-difficult to maintain.
+```bash
+./gradlew :src:es:aedex:assembleDebug
+```
 
-If you would like to see a request fulfilled and have the necessary skills to do so, consider contributing!
-Issues are up-for-grabs for any developer if there is no assigned user already.
+To compile and install on a connected Android device, use `:src:es:aedex:installDebug` instead. See [CONTRIBUTING.md](CONTRIBUTING.md) for the upstream development guide.
 
-## Contributing
+## Retained modules
 
-Contributions are welcome!
+- `src/es/aedex`
+- `lib-multisrc/catharsis`
+- `lib/cronet` and `lib/cronetruntime`
+- `core`, `compiler`, and `lint-rules`
 
-Check out the repo's [issue backlog](https://github.com/keiyoushi/extensions-source/issues) for source requests and bug reports.
+The shared manifest, ProGuard rules, Gradle wrapper and build logic remain unchanged. Upstream release/publishing workflows are not included in this local development branch.
+
+## Restore additional modules
+
+The complete repository remains on `main`. For example:
+
+```bash
+git fetch origin main
+git restore --source=origin/main -- src/es/olympus/
+```
+
+Add the restored module and all its dependencies to `settings.gradle.kts` before syncing. Avoid merging the entire main branch solely to restore an individual module.
 
 ## License
 
-    Copyright 2015 Javier Tomás
-
-    Licensed under the Apache License, Version 2.0 (the "License");
-    you may not use this file except in compliance with the License.
-    You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-    Unless required by applicable law or agreed to in writing, software
-    distributed under the License is distributed on an "AS IS" BASIS,
-    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-    See the License for the specific language governing permissions and
-    limitations under the License.
-
-## Disclaimer
-
-This project does not have any affiliation with the content providers available.
-
-This project is not affiliated with Mihon/Tachiyomi. Don't ask for help about these extensions at the
-official support means of Mihon/Tachiyomi. All credits to the codebase goes to the original contributors.
+See [LICENSE](LICENSE).
