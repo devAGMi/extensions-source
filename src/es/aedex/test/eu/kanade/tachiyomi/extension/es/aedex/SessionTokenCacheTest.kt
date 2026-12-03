@@ -54,10 +54,16 @@ class SessionTokenCacheTest {
             LoadedSessionToken("rotated", "after")
         })
         assertEquals("rotated", cache.get(false, { account }) { error("unexpected load") })
-        assertNull(cache.get(true, { account }) {
-            account = "different-account"
-            LoadedSessionToken("old-token", "unrelated-cookie")
+        var calls = 0
+        assertEquals("new-token", cache.get(true, { account }) {
+            if (++calls == 1) {
+                account = "different-account"
+                LoadedSessionToken("old-token", "unrelated-cookie")
+            } else {
+                LoadedSessionToken("new-token")
+            }
         })
+        assertEquals(2, calls)
     }
 
     @Test

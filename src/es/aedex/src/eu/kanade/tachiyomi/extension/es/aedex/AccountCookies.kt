@@ -19,7 +19,9 @@ internal class AccountCookies(private val jar: CookieJar, private val origin: Ht
     fun hasSession(): Boolean = current().isNotEmpty()
 
     // Detect account changes even when the session is updated outside the preference screen.
-    fun sessionFingerprint(): String? = fingerprint(jar.loadForRequest(sessionUrl))
+    fun sessionCookies(): List<Cookie> = jar.loadForRequest(sessionUrl).filter { isSessionName(it.name) }
+
+    fun sessionFingerprint(): String? = fingerprint(sessionCookies())
 
     fun importSession(input: String): Boolean {
         if (!origin.isHttps || input.length > 65536 || input.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) return false
@@ -63,6 +65,18 @@ internal class AccountCookies(private val jar: CookieJar, private val origin: Ht
         private val SESSION_NAME = Regex("^(?:__Secure-)?(?:next-auth|authjs)\\.session-token(?:\\.[0-9]+)?$")
 
         internal fun isSessionName(name: String): Boolean = SESSION_NAME.matches(name)
+
+        // NextAuth may rotate only some chunks of a session cookie.
+        internal fun replacementFingerprint(before: List<Cookie>, updates: List<Cookie>, now: Long): String? {
+            val changes = updates.filter { isSessionName(it.name) }
+            if (changes.isEmpty()) return null
+            val merged = before.associateBy { it.name }.toMutableMap()
+            for (cookie in changes) {
+                if (cookie.expiresAt <= now || cookie.value.isEmpty()) merged.remove(cookie.name)
+                else merged[cookie.name] = cookie
+            }
+            return fingerprint(merged.values.toList())
+        }
 
         internal fun fingerprint(cookies: List<Cookie>): String? = cookies
             .filter { isSessionName(it.name) }

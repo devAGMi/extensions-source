@@ -6,8 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Aedex"
-    pkgName = "es.templescanesp"
-    versionCode = 77
+    pkgName = "es.aedex"
+    versionCode = 78
     contentWarning = ContentWarning.NSFW
     libVersion = "1.6"
     theme = "catharsis"

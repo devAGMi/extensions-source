@@ -30,13 +30,21 @@ internal class SessionTokenCache(private val now: () -> Long = { System.nanoTime
                 ?.let { return@withLock it.token }
         }
         cached = null
-        val loaded = load() ?: return@withLock null
-        val after = fingerprint()
-        // A successful session request may rotate its own cookies. Only accept a changed
-        // fingerprint when the response explicitly supplied the matching replacement.
-        if (generation.get() != epoch || after == null || (after != before && after != loaded.replacementFingerprint)) return@withLock null
-        cached = Entry(loaded.token, after, now() + TTL, epoch)
-        loaded.token
+        var expected = before
+        // If cookies rotate without a fully matching Set-Cookie snapshot, fetch again
+        // using the current session. Never reuse the token from the ambiguous response.
+        repeat(2) {
+            if (generation.get() != epoch) return@withLock null
+            val loaded = load() ?: return@withLock null
+            val after = fingerprint()
+            if (generation.get() != epoch || after == null) return@withLock null
+            if (after == expected || after == loaded.replacementFingerprint) {
+                cached = Entry(loaded.token, after, now() + TTL, epoch)
+                return@withLock loaded.token
+            }
+            expected = after
+        }
+        null
     }
 
     private data class Entry(val token: String, val fingerprint: String, val expiresAt: Long, val generation: Long)

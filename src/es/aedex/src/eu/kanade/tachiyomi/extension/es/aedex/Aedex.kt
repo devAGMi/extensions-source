@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.InputType
 import android.util.Base64
 import android.util.LruCache
+import android.util.Log
 import android.widget.Toast
 import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
@@ -175,14 +176,13 @@ abstract class Aedex :
             val requestHeaders = apiHeaders.newBuilder()
                 .apply { token?.let { set("Authorization", "Bearer $it") } }
                 .build()
-            return if (token == null) {
-                client.get(url, requestHeaders, fetch, ensureSuccess = false)
-            } else {
-                client.get(url, requestHeaders, fetch, cacheControl = PRIVATE_REQUEST_CACHE, ensureSuccess = false)
-            }
+            Log.d(AUTH_TAG, "backend GET bearer=${token != null}")
+            return client.get(url, requestHeaders, fetch, cacheControl = PRIVATE_REQUEST_CACHE, ensureSuccess = false)
         }
 
-        var response = send(sessionAccessToken())
+        val token = sessionAccessToken()
+        if (token == null && accountCookies.hasSession()) throw IOException(SESSION_TOKEN_ERROR)
+        var response = send(token)
         if (response.code == 401 && accountCookies.hasSession()) {
             val renewed = try {
                 sessionAccessToken(force = true)
@@ -250,6 +250,7 @@ abstract class Aedex :
         var renewPass = false
         // Ask the site's normal session endpoint for the current account token.
         var accessToken = sessionAccessToken()
+        if (accessToken == null && accountCookies.hasSession()) throw IOException(SESSION_TOKEN_ERROR)
         var refreshedToken = false
         for (attempt in 1..MAX_ATTEMPTS) {
             val retry = attempt < MAX_ATTEMPTS
@@ -291,32 +292,44 @@ abstract class Aedex :
         throw IOException("Couldn't open the reader")
     }
 
-    private suspend fun sessionAccessToken(force: Boolean = false): String? = sessionTokens.get(
-        force = force,
-        fingerprint = { accountCookies.sessionFingerprint() },
-        load = { loadSessionToken() },
-    )
+    private suspend fun sessionAccessToken(force: Boolean = false): String? {
+        val token = sessionTokens.get(
+            force = force,
+            fingerprint = { accountCookies.sessionFingerprint() },
+            load = { loadSessionToken() },
+        )
+        Log.d(AUTH_TAG, "session result tokenPresent=${token != null} cookiePresent=${accountCookies.hasSession()}")
+        return token
+    }
 
     private suspend fun loadSessionToken(): LoadedSessionToken? = try {
         val origin = baseUrl.toHttpUrl()
+        val requestCookies = accountCookies.sessionCookies()
+        Log.d(AUTH_TAG, "session GET cookieCount=${requestCookies.size}")
         client.get("$baseUrl/api/auth/session", headersBuilder().build(), Fetch.XHR, cacheControl = PRIVATE_REQUEST_CACHE, ensureSuccess = false).use { response ->
+            Log.d(AUTH_TAG, "session HTTP ${response.code}")
             val finalUrl = response.request.url
             if (!response.isSuccessful || finalUrl.scheme != origin.scheme || finalUrl.host != origin.host || finalUrl.port != origin.port ||
                 finalUrl.encodedPath != "/api/auth/session"
-            ) null
-            else {
-                val replacement = AccountCookies.fingerprint(
-                    response.headers("Set-Cookie").mapNotNull { Cookie.parse(finalUrl, it) }
-                        .filter { it.expiresAt > Clock.System.now().toEpochMilliseconds() && it.value.isNotEmpty() },
+            ) {
+                Log.d(AUTH_TAG, "session response rejected: status or URL")
+                null
+            } else {
+                val replacement = AccountCookies.replacementFingerprint(
+                    requestCookies,
+                    response.headers("Set-Cookie").mapNotNull { Cookie.parse(finalUrl, it) },
+                    Clock.System.now().toEpochMilliseconds(),
                 )
-                response.parseAs<AedexSessionDto>().token()
-                    ?.takeIf { token -> token.all { it.code in 33..126 } }
-                    ?.let { LoadedSessionToken(it, replacement) }
+                val token = response.parseAs<AedexSessionDto>().token()
+                    ?.takeIf { value -> value.all { it.code in 33..126 } }
+                Log.d(AUTH_TAG, "session response tokenPresent=${token != null} replacementPresent=${replacement != null}")
+                token?.let { LoadedSessionToken(it, replacement) }
             }
         }
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        Log.d(AUTH_TAG, "session fetch failed: ${error.javaClass.simpleName}")
         null
     }
 
@@ -390,6 +403,8 @@ abstract class Aedex :
         .build()
 
     companion object {
+        private const val AUTH_TAG = "AedexAuth"
+        private const val SESSION_TOKEN_ERROR = "No se pudo obtener el token de la sesión. Comprueba Estado de la sesión en Ajustes de Aedex."
         private val PRIVATE_REQUEST_CACHE = CacheControl.Builder().noCache().noStore().build()
         private const val SESSION_PLACEHOLDER = "••••••••••••••••••••••••"
         private const val PASS_COOKIE = "ax_rp"
