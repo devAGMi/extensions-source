@@ -11,7 +11,7 @@ class SessionTokenCacheTest {
         var clock = 0L
         var calls = 0
         val cache = SessionTokenCache { clock }
-        suspend fun get(force: Boolean = false) = cache.get(force, { "synthetic-session" }) { "token-${++calls}" }
+        suspend fun get(force: Boolean = false) = cache.get(force, { "synthetic-session" }) { LoadedSessionToken("token-${++calls}") }
         assertEquals("token-1", get())
         assertEquals("token-1", get())
         clock = 30_000
@@ -24,7 +24,7 @@ class SessionTokenCacheTest {
         var account: String? = "account-a"
         var calls = 0
         val cache = SessionTokenCache()
-        suspend fun get() = cache.get(false, { account }) { "token-${++calls}" }
+        suspend fun get() = cache.get(false, { account }) { LoadedSessionToken("token-${++calls}") }
         assertEquals("token-1", get())
         account = "account-b"
         assertEquals("token-2", get())
@@ -40,16 +40,31 @@ class SessionTokenCacheTest {
         val cache = SessionTokenCache()
         assertNull(cache.get(false, { "account" }) {
             cache.invalidate()
-            "old-token"
+            LoadedSessionToken("old-token")
         })
-        assertEquals("new-token", cache.get(false, { "account" }) { "new-token" })
+        assertEquals("new-token", cache.get(false, { "account" }) { LoadedSessionToken("new-token") })
+    }
+
+    @Test
+    fun acceptsServerCookieRotationButRejectsUnrelatedChange() = runBlocking {
+        var account = "before"
+        val cache = SessionTokenCache()
+        assertEquals("rotated", cache.get(false, { account }) {
+            account = "after"
+            LoadedSessionToken("rotated", "after")
+        })
+        assertEquals("rotated", cache.get(false, { account }) { error("unexpected load") })
+        assertNull(cache.get(true, { account }) {
+            account = "different-account"
+            LoadedSessionToken("old-token", "unrelated-cookie")
+        })
     }
 
     @Test
     fun failureDoesNotReuseOldToken() = runBlocking {
         val cache = SessionTokenCache()
-        assertEquals("token", cache.get(false, { "account" }) { "token" })
+        assertEquals("token", cache.get(false, { "account" }) { LoadedSessionToken("token") })
         assertNull(cache.get(true, { "account" }) { null })
-        assertEquals("fresh", cache.get(false, { "account" }) { "fresh" })
+        assertEquals("fresh", cache.get(false, { "account" }) { LoadedSessionToken("fresh") })
     }
 }

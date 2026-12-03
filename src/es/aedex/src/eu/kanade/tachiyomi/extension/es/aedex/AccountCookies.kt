@@ -19,13 +19,7 @@ internal class AccountCookies(private val jar: CookieJar, private val origin: Ht
     fun hasSession(): Boolean = current().isNotEmpty()
 
     // Detect account changes even when the session is updated outside the preference screen.
-    fun sessionFingerprint(): String? = jar.loadForRequest(sessionUrl)
-        .filter { isSessionName(it.name) }
-        .map { "${it.name}=${it.value}" }
-        .sorted()
-        .takeIf { it.isNotEmpty() }
-        ?.joinToString(";")
-        ?.sha256()?.toHexString()
+    fun sessionFingerprint(): String? = fingerprint(jar.loadForRequest(sessionUrl))
 
     fun importSession(input: String): Boolean {
         if (!origin.isHttps || input.length > 65536 || input.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) return false
@@ -69,5 +63,13 @@ internal class AccountCookies(private val jar: CookieJar, private val origin: Ht
         private val SESSION_NAME = Regex("^(?:__Secure-)?(?:next-auth|authjs)\\.session-token(?:\\.[0-9]+)?$")
 
         internal fun isSessionName(name: String): Boolean = SESSION_NAME.matches(name)
+
+        internal fun fingerprint(cookies: List<Cookie>): String? = cookies
+            .filter { isSessionName(it.name) }
+            .map { "${it.name}=${it.value}" }
+            .sorted()
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(";")
+            ?.sha256()?.toHexString()
     }
 }

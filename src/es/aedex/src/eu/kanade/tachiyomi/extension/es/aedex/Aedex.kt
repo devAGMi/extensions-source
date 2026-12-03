@@ -35,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.CacheControl
+import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -296,14 +297,22 @@ abstract class Aedex :
         load = { loadSessionToken() },
     )
 
-    private suspend fun loadSessionToken(): String? = try {
+    private suspend fun loadSessionToken(): LoadedSessionToken? = try {
         val origin = baseUrl.toHttpUrl()
         client.get("$baseUrl/api/auth/session", headersBuilder().build(), Fetch.XHR, cacheControl = PRIVATE_REQUEST_CACHE, ensureSuccess = false).use { response ->
             val finalUrl = response.request.url
             if (!response.isSuccessful || finalUrl.scheme != origin.scheme || finalUrl.host != origin.host || finalUrl.port != origin.port ||
                 finalUrl.encodedPath != "/api/auth/session"
             ) null
-            else response.parseAs<AedexSessionDto>().token()?.takeIf { token -> token.all { it.code in 33..126 } }
+            else {
+                val replacement = AccountCookies.fingerprint(
+                    response.headers("Set-Cookie").mapNotNull { Cookie.parse(finalUrl, it) }
+                        .filter { it.expiresAt > Clock.System.now().toEpochMilliseconds() && it.value.isNotEmpty() },
+                )
+                response.parseAs<AedexSessionDto>().token()
+                    ?.takeIf { token -> token.all { it.code in 33..126 } }
+                    ?.let { LoadedSessionToken(it, replacement) }
+            }
         }
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
