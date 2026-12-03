@@ -43,6 +43,9 @@ abstract class Catharsis : KeiSource() {
     // What the site's own API calls send
     protected abstract val apiHeaders: Headers
 
+    protected open suspend fun backendGet(url: HttpUrl, fetch: Fetch = Fetch.XHR): Response =
+        client.get(url, apiHeaders, fetch)
+
     // First path segment of a series page
     protected abstract val mangaPath: String
 
@@ -84,14 +87,14 @@ abstract class Catharsis : KeiSource() {
             scan?.let { addQueryParameter("scan", it) }
             addQueryParameter("sort", sort)
         }.build()
-        val result = client.get(url, apiHeaders, Fetch.XHR).parseAs<MangaListDto>()
+        val result = backendGet(url).parseAs<MangaListDto>()
         return MangasPage(result.data.map { it.toSManga(mangaKey(it), baseUrl) }, page < result.totalPages)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.getOrNull(0) != mangaPath) return null
         val key = url.pathSegments.getOrNull(1) ?: return null
-        val dto = client.get("$apiUrl/mangas/$key", apiHeaders, Fetch.XHR).parseAs<MangaDto>()
+        val dto = backendGet("$apiUrl/mangas/$key".toHttpUrl()).parseAs<MangaDto>()
         return dto.toSManga(mangaKey(dto), baseUrl).apply { initialized = true }
     }
 
@@ -103,7 +106,7 @@ abstract class Catharsis : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val details = client.get("$apiUrl/mangas/${manga.url}", apiHeaders, Fetch.XHR).parseAs<JsonElement>()
+        val details = backendGet("$apiUrl/mangas/${manga.url}".toHttpUrl()).parseAs<JsonElement>()
         val dto = details.parseAs<MangaDto>()
         return SMangaUpdate(
             dto.toSManga(mangaKey(dto), baseUrl),
@@ -119,8 +122,8 @@ abstract class Catharsis : KeiSource() {
     override val supportsFilterFetching = true
 
     override suspend fun fetchFilterData(): JsonElement = coroutineScope {
-        val genres = async { client.get("$apiUrl/mangas/genres", apiHeaders, Fetch.XHR).parseAs<List<GenreDto>>() }
-        val scans = async { client.get("$apiUrl/mangas/scans", apiHeaders, Fetch.XHR).parseAs<List<ScanFilterDto>>() }
+        val genres = async { backendGet("$apiUrl/mangas/genres".toHttpUrl()).parseAs<List<GenreDto>>() }
+        val scans = async { backendGet("$apiUrl/mangas/scans".toHttpUrl()).parseAs<List<ScanFilterDto>>() }
         FilterDataDto(genres.await(), scans.await()).toJsonElement()
     }
 
@@ -151,7 +154,7 @@ abstract class Catharsis : KeiSource() {
                 ?.takeIf { Instant.fromEpochMilliseconds(it.expiresAt) > Clock.System.now() + 1.minutes }
                 ?.let { return@withLock it.also { currentReaderPass = it } }
         }
-        val system = client.get("$apiUrl/system", apiHeaders, fetch).parseAs<SystemDto>()
+        val system = backendGet("$apiUrl/system".toHttpUrl(), fetch).parseAs<SystemDto>()
         val capUrl = system.capApiEndpoint.toHttpUrl()
         val challenge = client.post(capUrl.resolve("challenge")!!, Fetch.XHR, RequestBody.EMPTY).parseAs<CapChallengeResponse>()
         val solutions = (1..challenge.challenge.count).map { i ->

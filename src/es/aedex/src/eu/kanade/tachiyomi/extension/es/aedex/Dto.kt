@@ -55,13 +55,16 @@ class LiveTokenDto(
 
 @Serializable
 internal class AedexSessionDto(
-    @SerialName("access_token") private val accessToken: String? = null,
+    @SerialName("access_token") private val accessTokenSnake: String? = null,
+    private val accessToken: String? = null,
     private val user: AedexSessionUserDto? = null,
 ) {
-    fun token(): String? = accessToken ?: user?.accessToken
+    fun token(): String? = listOf(accessTokenSnake, accessToken, user?.accessTokenSnake, user?.accessToken)
+        .firstOrNull { !it.isNullOrBlank() && it != "null" && it != "undefined" }
 }
 
 @Serializable
 internal class AedexSessionUserDto(
-    @SerialName("access_token") val accessToken: String? = null,
+    @SerialName("access_token") val accessTokenSnake: String? = null,
+    val accessToken: String? = null,
 )

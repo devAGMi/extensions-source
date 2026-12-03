@@ -9,6 +9,7 @@ import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.multisrc.catharsis.Catharsis
 import eu.kanade.tachiyomi.multisrc.catharsis.ChapterDto
 import eu.kanade.tachiyomi.multisrc.catharsis.MangaDto
@@ -33,10 +34,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.CacheControl
 import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.nodes.Document
 import java.io.IOException
 import kotlin.time.Clock
@@ -48,6 +52,7 @@ abstract class Aedex :
     ConfigurableSource {
 
     private val accountCookies get() = AccountCookies(client.cookieJar, baseUrl.toHttpUrl())
+    private val sessionTokens = SessionTokenCache()
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         fun sessionStatus(): String = if (accountCookies.hasSession()) {
@@ -65,7 +70,7 @@ abstract class Aedex :
                 preference.summary = "Comprobando sesión..."
                 CoroutineScope(Dispatchers.Main).launch {
                     try {
-                        val valid = sessionAccessToken() != null
+                        val valid = sessionAccessToken(force = true) != null
                         val message = when {
                             !accountCookies.hasSession() -> "Sin sesión"
                             valid -> "Sesión válida"
@@ -102,7 +107,9 @@ abstract class Aedex :
             setOnPreferenceChangeListener { _, value ->
                 val input = value as String
                 if (input == SESSION_PLACEHOLDER && accountCookies.hasSession()) return@setOnPreferenceChangeListener false
+                sessionTokens.invalidate()
                 val imported = runCatching { accountCookies.importSession(input) }.getOrDefault(false)
+                sessionTokens.invalidate()
                 if (imported) {
                     sessions.evictAll()
                     signer = null
@@ -113,7 +120,9 @@ abstract class Aedex :
             }
         }.also(screen::addPreference)
         actionPreference(screen.context) {
+            sessionTokens.invalidate()
             val cleared = runCatching { accountCookies.clearSession() }.getOrDefault(false)
+            sessionTokens.invalidate()
             sessions.evictAll()
             signer = null
             updateStatus()
@@ -154,6 +163,44 @@ abstract class Aedex :
         .set("System", "aedex")
         .set("X-FK-Sistema", "1")
         .build()
+
+    override suspend fun backendGet(url: HttpUrl, fetch: Fetch): Response {
+        val origin = baseUrl.toHttpUrl()
+        if (url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
+            !url.isHttps || !url.encodedPath.startsWith("/api/backend/")
+        ) return super.backendGet(url, fetch)
+
+        suspend fun send(token: String?): Response {
+            val requestHeaders = apiHeaders.newBuilder()
+                .apply { token?.let { set("Authorization", "Bearer $it") } }
+                .build()
+            return if (token == null) {
+                client.get(url, requestHeaders, fetch, ensureSuccess = false)
+            } else {
+                client.get(url, requestHeaders, fetch, cacheControl = PRIVATE_REQUEST_CACHE, ensureSuccess = false)
+            }
+        }
+
+        var response = send(sessionAccessToken())
+        if (response.code == 401 && accountCookies.hasSession()) {
+            val renewed = try {
+                sessionAccessToken(force = true)
+            } catch (error: Exception) {
+                response.close()
+                throw error
+            }
+            if (renewed != null) {
+                response.close()
+                response = send(renewed)
+            }
+        }
+        if (!response.isSuccessful) {
+            val code = response.code
+            response.close()
+            throw HttpException(code)
+        }
+        return response
+    }
 
     override val mangaPath = "comic"
 
@@ -201,7 +248,7 @@ abstract class Aedex :
         val body = FreeReaderRequest(slug, number, "gratis").toJsonRequestBody()
         var renewPass = false
         // Ask the site's normal session endpoint for the current account token.
-        var accessToken = if (accountCookies.hasSession()) sessionAccessToken() else null
+        var accessToken = sessionAccessToken()
         var refreshedToken = false
         for (attempt in 1..MAX_ATTEMPTS) {
             val retry = attempt < MAX_ATTEMPTS
@@ -227,7 +274,7 @@ abstract class Aedex :
                                 response.code == 403 && code == "READER_PASS_REQUIRED" && retry -> renewPass = true
                                 code == "LOGIN_REQUIRED" && retry && !refreshedToken && accountCookies.hasSession() -> {
                                     refreshedToken = true
-                                    accessToken = sessionAccessToken() ?: throw IOException(LOGIN_REQUIRED_MESSAGE)
+                                    accessToken = sessionAccessToken(force = true) ?: throw IOException(LOGIN_REQUIRED_MESSAGE)
                                 }
                                 code == "LOGIN_REQUIRED" -> throw IOException(LOGIN_REQUIRED_MESSAGE)
                                 else -> throw response.siteError(code)
@@ -243,10 +290,20 @@ abstract class Aedex :
         throw IOException("Couldn't open the reader")
     }
 
-    private suspend fun sessionAccessToken(): String? = try {
-        client.get("$baseUrl/api/auth/session", headersBuilder().build(), Fetch.XHR, ensureSuccess = false).use { response ->
-            if (!response.isSuccessful || response.request.url.host != baseUrl.toHttpUrl().host) null
-            else response.parseAs<AedexSessionDto>().token()?.takeIf { it.isNotBlank() }
+    private suspend fun sessionAccessToken(force: Boolean = false): String? = sessionTokens.get(
+        force = force,
+        fingerprint = { accountCookies.sessionFingerprint() },
+        load = { loadSessionToken() },
+    )
+
+    private suspend fun loadSessionToken(): String? = try {
+        val origin = baseUrl.toHttpUrl()
+        client.get("$baseUrl/api/auth/session", headersBuilder().build(), Fetch.XHR, cacheControl = PRIVATE_REQUEST_CACHE, ensureSuccess = false).use { response ->
+            val finalUrl = response.request.url
+            if (!response.isSuccessful || finalUrl.scheme != origin.scheme || finalUrl.host != origin.host || finalUrl.port != origin.port ||
+                finalUrl.encodedPath != "/api/auth/session"
+            ) null
+            else response.parseAs<AedexSessionDto>().token()?.takeIf { token -> token.all { it.code in 33..126 } }
         }
     } catch (error: kotlinx.coroutines.CancellationException) {
         throw error
@@ -324,6 +381,7 @@ abstract class Aedex :
         .build()
 
     companion object {
+        private val PRIVATE_REQUEST_CACHE = CacheControl.Builder().noCache().noStore().build()
         private const val SESSION_PLACEHOLDER = "••••••••••••••••••••••••"
         private const val PASS_COOKIE = "ax_rp"
         private const val MAX_ATTEMPTS = 3

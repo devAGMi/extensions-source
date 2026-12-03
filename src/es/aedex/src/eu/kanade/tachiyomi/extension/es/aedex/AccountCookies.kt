@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.es.aedex
 
 import android.webkit.CookieManager
+import keiyoushi.utils.sha256
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -16,6 +17,15 @@ internal class AccountCookies(private val jar: CookieJar, private val origin: Ht
         .distinctBy { it.name to it.value }
 
     fun hasSession(): Boolean = current().isNotEmpty()
+
+    // Detect account changes even when the session is updated outside the preference screen.
+    fun sessionFingerprint(): String? = jar.loadForRequest(sessionUrl)
+        .filter { isSessionName(it.name) }
+        .map { "${it.name}=${it.value}" }
+        .sorted()
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString(";")
+        ?.sha256()?.toHexString()
 
     fun importSession(input: String): Boolean {
         if (!origin.isHttps || input.length > 65536 || input.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) return false
