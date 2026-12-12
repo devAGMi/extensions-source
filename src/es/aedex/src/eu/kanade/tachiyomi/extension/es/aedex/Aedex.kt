@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.multisrc.catharsis.ReaderPassRequest
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.fetch
@@ -26,6 +27,7 @@ import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
+import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
@@ -205,11 +207,48 @@ abstract class Aedex :
 
     override val mangaPath = "comic"
 
-    override fun mangaKey(manga: MangaDto) = manga.slug
+    private val seriesWebIds by lazy {
+        val preferences = getPreferences()
+        SeriesWebIds(
+            read = { preferences.getString(it, null) },
+            write = { key, value -> preferences.edit().putString(key, value).apply() },
+        )
+    }
+
+    // Keep the API slug as Mihon's stable identity; only public web routes use UUIDs.
+    override fun mangaKey(manga: MangaDto): String {
+        seriesWebIds.remember(manga.slug, manga.uuid)
+        return manga.slug
+    }
+
+    override fun getMangaUrl(manga: SManga) = "$baseUrl/$mangaPath/${seriesWebIds.publicKey(manga.url) ?: manga.url}"
+
+    override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
+        if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != mangaPath) return null
+        val key = url.pathSegments.getOrNull(1) ?: return null
+        val slug = seriesWebIds.slugFor(key) ?: return super.getMangaByUrl(url)
+        val apiUrl = "$baseUrl/$mangaPath/".toHttpUrl().newBuilder().addPathSegment(slug).build()
+        return super.getMangaByUrl(apiUrl)
+    }
 
     override fun OkHttpClient.Builder.addReaderInterceptors(): OkHttpClient.Builder = addInterceptor(ImageInterceptor(::renewSession))
 
-    override fun getChapterUrl(chapter: SChapter) = "$baseUrl/$mangaPath/${chapter.url}"
+    override fun getChapterUrl(chapter: SChapter) = "$baseUrl/$mangaPath/${seriesWebIds.publicChapterPath(chapter.url)}"
+
+    private suspend fun resolveChapterWebUrl(chapter: SChapter): String {
+        val slug = chapter.url.substringBeforeLast('/')
+        if (seriesWebIds.publicKey(slug) == null) {
+            // Existing library entries may predate the UUID cache.
+            val url = "$apiUrl/mangas".toHttpUrl().newBuilder().addPathSegment(slug).build()
+            val dto = backendGet(url).parseAs<MangaDto>()
+            if (dto.slug != slug) throw IOException("Aedex: la API devolvió una obra diferente.")
+            seriesWebIds.remember(dto.slug, dto.uuid)
+            if (seriesWebIds.publicKey(slug) == null) {
+                throw IOException("Aedex: la API no devolvió un UUID válido para esta obra.")
+            }
+        }
+        return getChapterUrl(chapter)
+    }
 
     // fecha_publicacion has no offset; the site shows date_created
     override fun chapterDate(chapter: ChapterDto) = Instant.tryParse(chapter.dateCreated)
@@ -335,6 +374,11 @@ abstract class Aedex :
 
     private suspend fun loadSigner(chapter: SChapter): ReaderSigner {
         val doc = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
+        if (doc.title().startsWith("Not found", ignoreCase = true) ||
+            doc.selectFirst("template[data-dgst='NEXT_HTTP_ERROR_FALLBACK;404']") != null
+        ) {
+            throw IOException("Aedex: capítulo no encontrado o no disponible en la web.")
+        }
         doc.selectFirst("[data-t][data-s]")?.let { vault ->
             return ReaderSigner("ax", vault.attr("data-t"), vault.attr("data-s"))
         }
@@ -347,7 +391,8 @@ abstract class Aedex :
     }
 
     private suspend fun openReader(chapter: SChapter): Document {
-        val fetch = Fetch.XHR.from("${getChapterUrl(chapter)}?modo=gratis")
+        val chapterWebUrl = resolveChapterWebUrl(chapter)
+        val fetch = Fetch.XHR.from("$chapterWebUrl?modo=gratis")
         val freeReader = FreeReader()
         val free = requestFreeReader(chapter, fetch, freeReader)
         // WebSockets stay on OkHttp: Cronet can't upgrade a connection
@@ -355,7 +400,7 @@ abstract class Aedex :
         val ready = freeReader.countdown(network.client, wsHeaders, free.wsUrl, free.wsTicket)
         return client.post(
             ready.redirectUrl!!,
-            Fetch.DOCUMENT.from(getChapterUrl(chapter)),
+            Fetch.DOCUMENT.from(chapterWebUrl),
             FormBody.Builder().add("data", ready.redirectData!!).build(),
         ).asJsoup()
     }

@@ -27,6 +27,7 @@ class MangaDto(
     @SerialName("nombre_alt_2") private val nombreAlt2: String? = null,
     @SerialName("fk_generos") private val generos: List<MangaGenreDto> = emptyList(),
     @SerialName("fk_scans") private val scan: ScanDto? = null,
+    val uuid: String? = null,
 ) {
     val scanlator get() = scan?.nombre
 
