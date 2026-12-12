@@ -282,7 +282,10 @@ abstract class Aedex :
     private class OutdatedReaderException : IOException("The site's reader changed, try again")
 
     private suspend fun requestFreeReader(chapter: SChapter, fetch: Fetch, freeReader: FreeReader): FreeReaderDto {
-        val slug = chapter.url.substringBeforeLast('/')
+        // The reader endpoint now uses the same public series ID as the chapter URL.
+        // Keep chapter.url (the original slug) unchanged for Mihon's library and API.
+        val slug = seriesWebIds.publicKey(chapter.url.substringBeforeLast('/'))
+            ?: throw IOException("Aedex: no se encontró el UUID de la obra.")
         // The site sends the number as parseFloat does
         val number = chapter.url.substringAfterLast('/').let { it.toDoubleOrNull()?.toString()?.removeSuffix(".0") ?: it }
         val body = FreeReaderRequest(slug, number, "gratis").toJsonRequestBody()
